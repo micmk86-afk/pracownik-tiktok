@@ -1,0 +1,61 @@
+name: paper-signals
+
+# Paper-trading signals to Telegram (WhatsApp as a fallback). No real orders.
+# Scheduled workflows run only from the repository's default branch.
+# Secrets (Settings > Secrets and variables > Actions): TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID,
+# optionally WHATSAPP_PHONE + CALLMEBOT_APIKEY, or WHATSAPP_TOKEN + WHATSAPP_PHONE_NUMBER_ID + WHATSAPP_TO.
+
+on:
+  schedule:
+    - cron: "*/5 13-21 * * 1-5"   # ORB, every 5 min; the script itself checks New York market hours
+    - cron: "37 21 * * 1-5"       # ETF rotation after the close (acts once a month)
+    - cron: "52 21 * * 5"         # weekly summary on Friday
+  workflow_dispatch:
+    inputs:
+      job:
+        description: "orb, rotation or summary"
+        default: summary
+
+permissions:
+  contents: write
+
+concurrency:
+  group: paper-ledger
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Pick the job
+        id: pick
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then job="${{ inputs.job }}"
+          elif [ "${{ github.event.schedule }}" = "37 21 * * 1-5" ]; then job=rotation
+          elif [ "${{ github.event.schedule }}" = "52 21 * * 5" ]; then job=summary
+          else job=orb; fi
+          echo "job=$job" >> "$GITHUB_OUTPUT"
+      - name: Run
+        working-directory: trading-bot
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          WHATSAPP_PHONE: ${{ secrets.WHATSAPP_PHONE }}
+          CALLMEBOT_APIKEY: ${{ secrets.CALLMEBOT_APIKEY }}
+          WHATSAPP_TOKEN: ${{ secrets.WHATSAPP_TOKEN }}
+          WHATSAPP_PHONE_NUMBER_ID: ${{ secrets.WHATSAPP_PHONE_NUMBER_ID }}
+          WHATSAPP_TO: ${{ secrets.WHATSAPP_TO }}
+        run: python3 paper.py ${{ steps.pick.outputs.job }}
+      - name: Save the paper ledger
+        run: |
+          git config user.name "paper-signals"
+          git config user.email "paper-signals@users.noreply.github.com"
+          git add trading-bot/paper/ledger.json 2>/dev/null || exit 0
+          git diff --cached --quiet && exit 0
+          git commit -m "paper ledger update"
+          git push
